@@ -1,0 +1,62 @@
+[
+  {
+    "documentKey": "invoice_001.pdf",
+    "fieldName": "invoice_number",
+    "valueType": "string",
+    "expected": "INV-2024-001"
+  },
+  {
+    "documentKey": "invoice_001.pdf",
+    "fieldName": "invoice_date",
+    "valueType": "string",
+    "expected": "2024-01-15"
+  },
+  {
+    "documentKey": "invoice_001.pdf",
+    "fieldName": "total_amount",
+    "valueType": "number",
+    "expected": 1234.56
+  },
+  {
+    "documentKey": "invoice_001.pdf",
+    "fieldName": "line_items",
+    "valueType": "table",
+    "expected": [
+      {
+        "description": "Product A",
+        "quantity": 10,
+        "unit_price": 50.00,
+        "amount": 500.00
+      },
+      {
+        "description": "Product B",
+        "quantity": 5,
+        "unit_price": 146.91,
+        "amount": 734.56
+      }
+    ]
+  },
+  {
+    "documentKey": "invoice_001.pdf",
+    "fieldName": "vendor_info",
+    "valueType": "json",
+    "expected": {
+      "name": "Acme Corporation",
+      "address": "123 Main St",
+      "phone": "555-1234"
+    }
+  },
+  {
+    "documentKey": "invoice_002.pdf",
+    "fieldName": "invoice_number",
+    "valueType": "string",
+    "expected": "INV-2024-002"
+  },
+  {
+    "documentKey": "invoice_002.pdf",
+    "fieldName": "total_amount",
+    "valueType": "number",
+    "expected": 5678.90
+  }
+]
+

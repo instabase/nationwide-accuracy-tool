@@ -1,0 +1,74 @@
+{
+  "goldens": [
+    {
+      "filename": "w2_2023_john_doe.pdf",
+      "field": "employee_name",
+      "type": "string",
+      "value": "John Doe"
+    },
+    {
+      "filename": "w2_2023_john_doe.pdf",
+      "field": "wages",
+      "type": "number",
+      "value": 85000.00
+    },
+    {
+      "filename": "w2_2023_john_doe.pdf",
+      "field": "federal_tax_withheld",
+      "type": "number",
+      "value": 12750.00
+    },
+    {
+      "filename": "paystub_jan_2024.pdf",
+      "field": "employee_name",
+      "type": "string",
+      "value": "Jane Smith"
+    },
+    {
+      "filename": "paystub_jan_2024.pdf",
+      "field": "gross_pay",
+      "type": "number",
+      "value": 7083.33
+    },
+    {
+      "filename": "paystub_jan_2024.pdf",
+      "field": "deductions",
+      "type": "table",
+      "value": [
+        {
+          "type": "Federal Tax",
+          "amount": 1062.50
+        },
+        {
+          "type": "State Tax",
+          "amount": 354.17
+        },
+        {
+          "type": "Social Security",
+          "amount": 439.17
+        },
+        {
+          "type": "Medicare",
+          "amount": 102.71
+        }
+      ]
+    },
+    {
+      "docKey": "invoice_multi_page.pdf",
+      "name": "summary",
+      "type": "json",
+      "expected": {
+        "subtotal": 10000.00,
+        "tax": 800.00,
+        "total": 10800.00,
+        "payment_terms": "Net 30"
+      }
+    }
+  ],
+  "metadata": {
+    "dataset_name": "Q1 2024 Golden Set",
+    "created_date": "2024-10-24",
+    "description": "Golden data for payroll document testing"
+  }
+}
+
