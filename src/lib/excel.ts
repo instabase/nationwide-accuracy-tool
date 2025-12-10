@@ -13,12 +13,23 @@ async function parseGoldensFromExcel(file: File): Promise<GoldenField[]> {
   const data = await file.arrayBuffer()
   const wb = XLSX.read(data, { type: 'array' })
   const ws = wb.Sheets[wb.SheetNames[0]]
+  
+  // Extract headers directly from the first row of the worksheet (row 0)
+  // This includes empty columns that sheet_to_json would skip
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1')
+  const headers: string[] = []
+  for (let col = range.s.c; col <= range.e.c; col++) {
+    const cellAddress = XLSX.utils.encode_cell({ r: 0, c: col })
+    const cell = ws[cellAddress]
+    // Get the formatted value (w) or raw value (v), fallback to empty string
+    const header = cell ? (cell.w || String(cell.v || '')).trim() : ''
+    headers.push(header)
+  }
+  console.log('parseGoldensFromExcel headers', headers)
+  // Parse rows (this may still skip empty columns, but we have the full header list)
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { raw: false })
   
   if (rows.length === 0) return []
-  
-  const firstRow = rows[0]
-  const headers = Object.keys(firstRow)
   
   // Detect format: Check if it looks like long format (has fieldName/field column AND expected/value column)
   const hasFieldNameCol = headers.some(h => 
@@ -127,10 +138,16 @@ function detectValueTypeFromRaw(value: unknown): ValueType {
         const parsed = JSON.parse(trimmed)
         if (Array.isArray(parsed)) {
           // Check if array of objects (table) or simple array (list)
-          if (parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null && !Array.isArray(parsed[0])) {
+          if (parsed.every(item => Array.isArray(item))) {
             return 'table'
+            console.log('table', parsed)
+          }
+          else if (parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null && !Array.isArray(parsed[0])) {
+            return 'table'
+            console.log('table', parsed)
           }
           return 'list'
+          console.log('list ', parsed)
         }
         // It's an object
         return 'json'
@@ -670,7 +687,14 @@ function coerceValue(v: unknown, t: ValueType): unknown {
   try {
     if (t === 'number') return Number(v)
     if (t === 'list') return typeof v === 'string' ? safeJson(v) ?? v.toString().split(/\s*,\s*/) : v
-    if (t === 'json' || t === 'table') return typeof v === 'string' ? safeJson(v) ?? v : v
+    if (t === 'json' || t === 'table') { 
+      const parsed = typeof v === 'string' ? safeJson(v) ?? v : v
+      if (t === 'table') {
+        const normalized = normalizeTableFormat(parsed)
+        return normalized !== undefined ? normalized : parsed
+      }
+      return parsed
+    }
     return typeof v === 'string' ? v : JSON.stringify(v)
   } catch {
     return v

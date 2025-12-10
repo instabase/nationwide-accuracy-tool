@@ -444,7 +444,7 @@ export default function App() {
               multiple
               accept="image/*,application/pdf"
               onChange={(e) => importDocFiles(e.target.files)}
-              {...({ webkitdirectory: true, directory: true } as any)}
+              {...({ webkitdirectory: "true", directory: "true" } as any)}
             />
             {/* File picker input */}
             <input
