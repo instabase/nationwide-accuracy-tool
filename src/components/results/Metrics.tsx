@@ -1,5 +1,5 @@
 import type { AccuracyMetrics, FieldComparison, DocumentSplit, TableValue, Confusion } from '@/lib/types'
-import React, { useMemo, useState, useEffect } from 'react'
+import React, { useMemo, useState, useEffect, useRef } from 'react'
 import { compareTablesCell, compareCell } from '@/lib/tableCompare'
 import { normalizeTableFormat } from '@/lib/tableFormatConverter'
 import { ChevronRight, ChevronDown } from 'lucide-react'
@@ -53,11 +53,47 @@ export function Metrics({ metrics, rows, splits, selectedClass, scope = 'overall
   const totals = useMemo(() => columnsAsFields ? computeTotalsColumns(rows, fastClassify) : computeTotals(rows, splits), [rows, splits, columnsAsFields, fastClassify])
   const perField = useMemo(() => columnsAsFields ? computePerFieldColumns(rows, fastClassify) : computePerField(rows, splits), [rows, splits, columnsAsFields, fastClassify])
 
+  // Track previous values to avoid infinite loops
+  const prevMetricsRef = useRef<{ perField: typeof perField; totals: typeof totals } | null>(null)
+  
   // Expose calculated metrics to parent component for export
+  // Only call callback when metrics actually change (not just reference)
   useEffect(() => {
-    if (onMetricsCalculated) {
-      onMetricsCalculated(perField, totals)
+    if (!onMetricsCalculated) return
+    
+    // Compare with previous values to avoid unnecessary updates
+    const prev = prevMetricsRef.current
+    if (prev && 
+        prev.perField.length === perField.length &&
+        prev.totals.total === totals.total &&
+        prev.totals.tp === totals.tp &&
+        prev.totals.fp === totals.fp &&
+        prev.totals.fn === totals.fn &&
+        prev.totals.tn === totals.tn) {
+      // Check if perField values are the same
+      let fieldsMatch = true
+      for (let i = 0; i < perField.length; i++) {
+        const curr = perField[i]
+        const prevField = prev.perField[i]
+        if (!prevField || 
+            curr.name !== prevField.name ||
+            curr.total !== prevField.total ||
+            curr.tp !== prevField.tp ||
+            curr.fp !== prevField.fp ||
+            curr.fn !== prevField.fn ||
+            curr.tn !== prevField.tn) {
+          fieldsMatch = false
+          break
+        }
+      }
+      if (fieldsMatch) {
+        return // No change, skip callback
+      }
     }
+    
+    // Update ref and call callback
+    prevMetricsRef.current = { perField, totals }
+    onMetricsCalculated(perField, totals)
   }, [perField, totals, onMetricsCalculated])
 
   // Unweighted averages across fields

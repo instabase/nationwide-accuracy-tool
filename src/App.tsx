@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import './App.css'
 import { SettingsModal } from '@/components/app/SettingsModal'
 import { FieldConfigModal, type FieldConfig } from '@/components/app/FieldConfigModal'
@@ -666,9 +666,9 @@ export default function App() {
         scope={metricsScope}
         onScopeChange={setMetricsScope}
         selectedDocKey={data.selectedDoc || 'ALL'}
-        onMetricsCalculated={(perField, totals) => {
+        onMetricsCalculated={useCallback((perField: Array<{ name: string; total: number; tp: number; fp: number; fn: number; tn: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number }>, totals: { tp: number; fp: number; fn: number; tn: number; total: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number; documentBypassRate: number; docBypassCount: number; docTotal: number }) => {
           setCalculatedMetrics({ perField, totals })
-        }}
+        }, [])}
       />
       {availableClasses.length > 0 && (
         <div className="border-b border-white/10 bg-neutral-950/50">
