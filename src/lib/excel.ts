@@ -25,7 +25,6 @@ async function parseGoldensFromExcel(file: File): Promise<GoldenField[]> {
     const header = cell ? (cell.w || String(cell.v || '')).trim() : ''
     headers.push(header)
   }
-  console.log('parseGoldensFromExcel headers', headers)
   // Parse rows (this may still skip empty columns, but we have the full header list)
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { raw: false })
   
@@ -120,6 +119,7 @@ function parseWideFormatExcel(rows: Record<string, any>[], headers: string[]): G
  * Auto-detect value type from raw cell value
  */
 function detectValueTypeFromRaw(value: unknown): ValueType {
+  console.log('value', value)
   if (value === null || value === undefined) return 'string'
   
   // Check if it's already a number
@@ -714,21 +714,88 @@ export function exportMetricsToExcel(
   splits: DocumentSplit[], 
   classify: (r: FieldComparison) => Confusion,
   columnsAsFields: boolean = false,
-  avgByField: boolean = false
+  avgByField: boolean = false,
+  preCalculatedMetrics?: {
+    perField: Array<{ name: string; total: number; tp: number; fp: number; fn: number; tn: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number }>
+    totals: { tp: number; fp: number; fn: number; tn: number; total: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number; documentBypassRate: number; docBypassCount: number; docTotal: number }
+  }
 ) {
   // Get global config for consistent comparison logic
   const globalConfig = (typeof window !== 'undefined') ? (window as any).accuracyToolConfig : undefined
   const stringConfig = globalConfig?.stringCompare
   const fieldRules = globalConfig?.fieldRules || []
 
-  // Compute field-level metrics (includes column metrics if columnsAsFields is true)
-  const fieldMetrics = computeFieldMetrics(fieldComparisons, splits, classify, columnsAsFields)
+  // Use pre-calculated metrics from UI if available, otherwise recalculate
+  let fieldMetrics: Array<Record<string, any>>
+  let summaryMetrics: Array<Record<string, any>>
+  
+  if (preCalculatedMetrics) {
+    // Convert UI metrics format to export format
+    fieldMetrics = preCalculatedMetrics.perField.map(f => ({
+      'Field Name': f.name,
+      'Automation Rate': (f.automationRate * 100).toFixed(1) + '%',
+      'Validated Accuracy': (f.validatedAccuracy * 100).toFixed(1) + '%',
+      'Raw Accuracy': (f.rawAccuracy * 100).toFixed(1) + '%',
+      'TP': f.tp,
+      'FP': f.fp,
+      'FN': f.fn,
+      'TN': f.tn,
+      'Total': f.total
+    }))
+    
+    // Compute summary from pre-calculated totals
+    const t = preCalculatedMetrics.totals
+    const fieldCount = preCalculatedMetrics.perField.length
+    const autoRate = avgByField && fieldCount > 0 
+      ? preCalculatedMetrics.perField.reduce((sum, f) => sum + f.automationRate, 0) / fieldCount
+      : t.automationRate
+    const validatedAcc = avgByField && fieldCount > 0
+      ? preCalculatedMetrics.perField.reduce((sum, f) => sum + f.validatedAccuracy, 0) / fieldCount
+      : t.validatedAccuracy
+    const rawAcc = avgByField && fieldCount > 0
+      ? preCalculatedMetrics.perField.reduce((sum, f) => sum + f.rawAccuracy, 0) / fieldCount
+      : t.rawAccuracy
+    
+    // Calculate validation failures from totals for automation rate calculation display
+    // Automation rate = 1 - (failures / total), so failures = total * (1 - automationRate)
+    const validationFailures = Math.round(t.total * (1 - t.automationRate))
+    
+    summaryMetrics = [{
+      'Metric': 'Automation Rate',
+      'Value': (autoRate * 100).toFixed(1) + '%',
+      'Calculation': avgByField && !columnsAsFields ? `avg of ${fieldCount} fields` : `${t.tp + t.fp} / ${t.total}`,
+      'TP': t.tp,
+      'FP': t.fp,
+      'Total': t.total
+    }, {
+      'Metric': 'Validated Accuracy',
+      'Value': (validatedAcc * 100).toFixed(1) + '%',
+      'Calculation': avgByField ? `avg of ${fieldCount} fields` : `${t.tp} / ${t.tp + t.fp}`,
+      'TP': t.tp,
+      'FP': t.fp,
+      'Total': t.tp + t.fp
+    }, {
+      'Metric': 'Raw Accuracy',
+      'Value': (rawAcc * 100).toFixed(1) + '%',
+      'Calculation': avgByField ? `avg of ${fieldCount} fields` : `${t.tp + t.fn} / ${t.total}`,
+      'TP': t.tp,
+      'FN': t.fn,
+      'Total': t.total
+    }, {
+      'Metric': 'Bypass Rate',
+      'Value': t.docTotal > 0 ? ((t.documentBypassRate * 100).toFixed(1) + '%') : '0%',
+      'Calculation': `${t.docBypassCount} / ${t.docTotal}`,
+      'Bypassed Documents': t.docBypassCount,
+      'Total Documents': t.docTotal
+    }]
+  } else {
+    // Fallback: recalculate metrics (for backward compatibility)
+    fieldMetrics = computeFieldMetrics(fieldComparisons, splits, classify, columnsAsFields)
+    summaryMetrics = computeSummaryMetrics(fieldComparisons, splits, classify, columnsAsFields, avgByField, fieldMetrics)
+  }
   
   // Compute document-level metrics (for bypass rate)
   const docMetrics = computeDocumentMetrics(fieldComparisons, splits, classify)
-  
-  // Compute summary totals
-  const summaryMetrics = computeSummaryMetrics(fieldComparisons, splits, classify, columnsAsFields, avgByField, fieldMetrics)
   
   // Prepare values data with proper comparison logic
   const valuesData = prepareValuesData(fieldComparisons, classify, stringConfig, fieldRules)
@@ -942,13 +1009,14 @@ function computeFieldMetrics(
       const name = r.fieldName
       const rec = byField.get(name) || { total: 0, tp: 0, fp: 0, fn: 0, tn: 0, failures: 0, automatedAndCorrect: 0 }
 
-      const vKey = r.splitId ? `${r.splitId}::${r.fieldName}` : undefined
-      const v = vKey ? validationByKey.get(vKey) : undefined
-      const validationPassed = v !== false // undefined/null => treated as passed
-
       // Granularity-aware counting for tables and lists (same as UI logic)
       if ((r.valueType === 'table' || r.valueType === 'list') && r.diff && typeof r.diff === 'object') {
         const diff = r.diff as any
+        // Validation lookup (undefined/null => treated as passed) - matches UI logic
+        const vKey = r.splitId ? `${r.splitId}::${r.fieldName}` : undefined
+        const v = vKey ? validationByKey.get(vKey) : undefined
+        const validationPassed = v !== false
+        
         if (diff.mode === 'row' && typeof diff.totalRows === 'number') {
           // Row mode: count rows
           const totalRows = diff.totalRows || 0
@@ -1065,12 +1133,22 @@ function computeFieldMetrics(
             rec.failures += totalItems
           }
         } else {
-          // Fallback for unknown diff format - treat as single unit
+          // Fallback for unknown diff format - treat as single unit (matches UI logic exactly)
           rec.total++
+          const vKey = r.splitId ? `${r.splitId}::${r.fieldName}` : undefined
+          const v = vKey ? validationByKey.get(vKey) : undefined
           if (v === false) rec.failures++
           const isAutomated = v === undefined || v === true
           if (isAutomated && r.status === 'match') rec.automatedAndCorrect++
-          const confusion = classify(r)
+          // Inline classification (same logic as UI)
+          const outputCorrect = r.status === 'match'
+          let confusion: Confusion
+          if (v === true) confusion = outputCorrect ? 'TP' : 'FP'
+          else if (v === false) confusion = outputCorrect ? 'FN' : 'TN'
+          else {
+            const expectedExists = r.expected !== undefined && r.expected !== null
+            confusion = r.status === 'match' ? (expectedExists ? 'TP' : 'TN') : (r.status === 'missing' ? 'FN' : 'FP')
+          }
           switch (confusion) {
             case 'TP': rec.tp++; break
             case 'FP': rec.fp++; break
@@ -1079,13 +1157,23 @@ function computeFieldMetrics(
           }
         }
       } else {
-        // Standard non-table field - count as single unit
+        // Standard non-table field - count as single unit (matches UI logic exactly)
         rec.total++
+        const vKey = r.splitId ? `${r.splitId}::${r.fieldName}` : undefined
+        const v = vKey ? validationByKey.get(vKey) : undefined
         if (v === false) rec.failures++
         const isAutomated = v === undefined || v === true
         if (isAutomated && r.status === 'match') rec.automatedAndCorrect++
 
-        const confusion = classify(r)
+        // Inline classification (same logic as UI)
+        const outputCorrect = r.status === 'match'
+        let confusion: Confusion
+        if (v === true) confusion = outputCorrect ? 'TP' : 'FP'
+        else if (v === false) confusion = outputCorrect ? 'FN' : 'TN'
+        else {
+          const expectedExists = r.expected !== undefined && r.expected !== null
+          confusion = r.status === 'match' ? (expectedExists ? 'TP' : 'TN') : (r.status === 'missing' ? 'FN' : 'FP')
+        }
         switch (confusion) {
           case 'TP': rec.tp++; break
           case 'FP': rec.fp++; break
@@ -1100,17 +1188,25 @@ function computeFieldMetrics(
 
   return Array.from(byField.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([name, r]) => ({
-      'Field Name': name,
-      'Automation Rate': r.total > 0 ? ((1 - r.failures / r.total) * 100).toFixed(1) + '%' : '0%',
-      'Validated Accuracy': (r.tp + r.fp) > 0 ? ((r.tp / (r.tp + r.fp)) * 100).toFixed(1) + '%' : '0%',
-      'Raw Accuracy': r.total > 0 ? (((r.tp + r.fn) / r.total) * 100).toFixed(1) + '%' : '0%',
-      'TP': r.tp,
-      'FP': r.fp,
-      'FN': r.fn,
-      'TN': r.tn,
-      'Total': r.total
-    }))
+    .map(([name, r]) => {
+      // Safety check: if total is 0, this field wasn't counted properly
+      // This should never happen, but if it does, log it and treat as single unit
+      if (r.total === 0) {
+        console.warn(`[computeFieldMetrics] Field "${name}" has total=0, this indicates a counting bug`)
+        // Don't modify the record, just log - the 0% will show in export
+      }
+      return {
+        'Field Name': name,
+        'Automation Rate': r.total > 0 ? ((1 - r.failures / r.total) * 100).toFixed(1) + '%' : '0%',
+        'Validated Accuracy': (r.tp + r.fp) > 0 ? ((r.tp / (r.tp + r.fp)) * 100).toFixed(1) + '%' : '0%',
+        'Raw Accuracy': r.total > 0 ? (((r.tp + r.fn) / r.total) * 100).toFixed(1) + '%' : '0%',
+        'TP': r.tp,
+        'FP': r.fp,
+        'FN': r.fn,
+        'TN': r.tn,
+        'Total': r.total
+      }
+    })
 }
 
 function computeSummaryMetrics(

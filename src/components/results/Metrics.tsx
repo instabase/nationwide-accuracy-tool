@@ -1,5 +1,5 @@
 import type { AccuracyMetrics, FieldComparison, DocumentSplit, TableValue, Confusion } from '@/lib/types'
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useState, useEffect } from 'react'
 import { compareTablesCell, compareCell } from '@/lib/tableCompare'
 import { normalizeTableFormat } from '@/lib/tableFormatConverter'
 import { ChevronRight, ChevronDown } from 'lucide-react'
@@ -13,9 +13,10 @@ type Props = {
   scope?: 'overall' | 'document'
   onScopeChange?: (s: 'overall' | 'document') => void
   selectedDocKey?: string
+  onMetricsCalculated?: (perField: ReturnType<typeof computePerField>, totals: ReturnType<typeof computeTotals>) => void
 }
 
-export function Metrics({ metrics, rows, splits, selectedClass, scope = 'overall', onScopeChange, selectedDocKey = 'ALL' }: Props) {
+export function Metrics({ metrics, rows, splits, selectedClass, scope = 'overall', onScopeChange, selectedDocKey = 'ALL', onMetricsCalculated }: Props) {
   const [expanded, setExpanded] = useState(true)
   const [expandedFields, setExpandedFields] = useState<Set<string>>(new Set())
   const [columnsAsFields, setColumnsAsFields] = useState<boolean>(() => {
@@ -51,6 +52,13 @@ export function Metrics({ metrics, rows, splits, selectedClass, scope = 'overall
 
   const totals = useMemo(() => columnsAsFields ? computeTotalsColumns(rows, fastClassify) : computeTotals(rows, splits), [rows, splits, columnsAsFields, fastClassify])
   const perField = useMemo(() => columnsAsFields ? computePerFieldColumns(rows, fastClassify) : computePerField(rows, splits), [rows, splits, columnsAsFields, fastClassify])
+
+  // Expose calculated metrics to parent component for export
+  useEffect(() => {
+    if (onMetricsCalculated) {
+      onMetricsCalculated(perField, totals)
+    }
+  }, [perField, totals, onMetricsCalculated])
 
   // Unweighted averages across fields
   const fieldAverages = useMemo(() => {
