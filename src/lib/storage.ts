@@ -1,4 +1,4 @@
-import { get, set, del } from 'idb-keyval'
+import { get, set, del, clear } from 'idb-keyval'
 
 export const storage = {
   async get<T>(key: string, fallback: T): Promise<T> {
@@ -19,6 +19,13 @@ export const storage = {
   async remove(key: string): Promise<void> {
     try {
       await del(key)
+    } catch {
+      // ignore
+    }
+  },
+  async clearAll(): Promise<void> {
+    try {
+      await clear()
     } catch {
       // ignore
     }

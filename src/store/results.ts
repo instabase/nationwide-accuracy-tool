@@ -24,9 +24,9 @@ type SessionData = {
   
   docPaths?: Record<string, string> // filename -> relative path (in-memory only)
   
-  // Track which config was used to fetch current data (for change detection)
-  lastRunConfig?: { runIds: string[]; baseUrl?: string; token?: string }
-  lastGoldenConfig?: { goldenRunIds: string[]; baseUrl?: string; token?: string }
+  // Case management data
+  runCaseManagement?: Record<string, any | null> // runId -> case management result
+  goldenCaseManagement?: any // Case management from Excel golden files
 }
 
 export function useResults(
@@ -51,7 +51,18 @@ export function useResults(
   }, [tableCompareConfig?.strategy, tableCompareConfig?.similarityThreshold])
   // Convert API data to document splits
   const actualSplits: DocumentSplit[] = useMemo(() => {
-    return convertApiToDocumentSplits(data.runFiles ?? [])
+    const splits = convertApiToDocumentSplits(data.runFiles ?? [])
+    
+    // Debug: Log first few actual splits to verify recordId
+    if (splits.length > 0) {
+      console.log('🔍 First 3 actual splits (for debugging):', splits.slice(0, 3).map(s => ({
+        documentKey: s.documentKey,
+        recordId: s.recordId,
+        className: s.className
+      })))
+    }
+    
+    return splits
   }, [data.runFiles])
 
   const expectedSplits: DocumentSplit[] = useMemo(() => {
@@ -60,34 +71,70 @@ export function useResults(
       return convertApiToDocumentSplits(data.goldenRunFiles)
     }
     // Otherwise, create splits from golden fields (Excel-based)
-    // Add _1 suffix to match how run results are processed through convertApiToDocumentSplits
+    // Use raw documentKey without any cleaning - exact matching only
+    // 
+    // For Excel files with file_and_record_id format:
+    // - documentKey is the file_name portion
+    // - splitId includes the record_id (from golden.splitId)
+    // - recordId is stored separately for matching
     const splitMap = new Map<string, DocumentSplit>()
     
+    // Debug: Log first few goldens to verify recordId and className
+    if (data.goldens && data.goldens.length > 0) {
+      console.log('📊 First 3 golden fields (for debugging):', data.goldens.slice(0, 3).map(g => ({
+        documentKey: g.documentKey,
+        splitId: g.splitId,
+        className: g.className,
+        fieldName: g.fieldName
+      })))
+    }
+    
     for (const golden of data.goldens ?? []) {
-      // Add page suffix for consistency with actualSplits (which go through convertApiToDocumentSplits)
-      const pageRange = '1'
-      const documentKeyWithPage = `${golden.documentKey}_${pageRange}`
-      const splitId = golden.splitId || `${documentKeyWithPage}_default`
+      // Use the raw documentKey as-is without any cleaning or modification
+      const documentKey = golden.documentKey
+      
+      // Get class name from golden (Excel sheet name) or default to 'Other'
+      const className = golden.className || 'Other'
+      
+      // splitId from golden.splitId (which is the record_id for Excel files)
+      // Include class name in splitId for proper grouping
+      const recordId = golden.splitId
+      const splitId = recordId 
+        ? `${documentKey}_${recordId}_${className}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+        : `${documentKey}_${className}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+      
       if (!splitMap.has(splitId)) {
         splitMap.set(splitId, {
           splitId,
-          documentKey: documentKeyWithPage,
-          className: 'Other', // Default for Excel-based goldens
-          normalizedClass: 'Other',
+          documentKey,
+          className: className, // Use class name from Excel sheet
           pageNumbers: [1], // Default page
-          pageRange,
+          pageRange: '1',
           fields: {},
-          validations: {}
+          validations: {},
+          recordId: recordId // Store recordId for matching
         })
       }
       const split = splitMap.get(splitId)!
       split.fields[golden.fieldName] = golden.expected
     }
     
-    return Array.from(splitMap.values())
+    const result = Array.from(splitMap.values())
+    
+    // Debug: Log expected splits with recordIds
+    if (result.length > 0) {
+      console.log('📋 First 3 expected splits (for debugging):', result.slice(0, 3).map(s => ({
+        documentKey: s.documentKey,
+        recordId: s.recordId,
+        className: s.className
+      })))
+    }
+    
+    return result
   }, [data.goldens, data.goldenRunFiles])
 
   // Calculate intersection of document keys between actual and expected splits
+  // EXACT MATCHING ONLY - no cleaning or normalization of document keys
   const intersectionInfo = useMemo(() => {
     const actualDocKeys = new Set(actualSplits.map(split => split.documentKey))
     const expectedDocKeys = new Set(expectedSplits.map(split => split.documentKey))
@@ -97,80 +144,29 @@ export function useResults(
       console.warn('⚠️ NO GOLDEN DATA FOUND - Please configure golden run IDs or upload Excel/JSON golden file')
     }
     
-    // Detect if expected splits are from file-based golden data (JSON/Excel) vs run-based
-    // File-based goldens have default page "1" and were created from uploaded files
-    const isFileBasedGolden = expectedSplits.length > 0 && expectedSplits.every(split => 
-      split.pageRange === '1' && split.pageNumbers.length === 1 && split.pageNumbers[0] === 1
-    )
+    const intersectionKeys = new Set<string>() // keys that exist in both actual and expected
     
-    // Helper: Extract base filename without page range suffix
-    // Handles formats like "file.pdf_1-5" -> "file.pdf" or "file.pdf_3" -> "file.pdf"
-    const stripPageRange = (key: string): string => {
-      return key.replace(/_\d+(-\d+)?$/, '')
+    // EXACT KEY MATCHING: Document keys must match exactly (no cleaning/normalization)
+    for (const actualKey of actualDocKeys) {
+      if (expectedDocKeys.has(actualKey)) {
+        intersectionKeys.add(actualKey)
+      }
     }
     
-    const intersectionKeys = new Set<string>() // actual keys that have a match
-    const intersectionBases = new Set<string>() // base filenames that intersect
+    // Calculate skip counts - files that don't have a matching counterpart
+    const skippedFromActualKeys = Array.from(actualDocKeys).filter(k => !intersectionKeys.has(k))
+    const skippedFromActual = skippedFromActualKeys.length
+    const skippedFromGoldenKeys = Array.from(expectedDocKeys).filter(k => !intersectionKeys.has(k))
+    const skippedFromGolden = skippedFromGoldenKeys.length
     
-    if (isFileBasedGolden) {
-      // FILE-BASED MATCHING: Match by base filename only (ignore page ranges)
-      const actualBases = new Map<string, number>()
-      for (const k of actualDocKeys) {
-        const b = stripPageRange(k)
-        actualBases.set(b, (actualBases.get(b) || 0) + 1)
-      }
-      const expectedBases = new Set(Array.from(expectedDocKeys).map(stripPageRange))
-      
-      for (const [base] of actualBases) {
-        if (expectedBases.has(base)) intersectionBases.add(base)
-      }
-      
-      for (const actualKey of actualDocKeys) {
-        const actualBase = stripPageRange(actualKey)
-        if (intersectionBases.has(actualBase)) {
-          intersectionKeys.add(actualKey)
-        }
-      }
-      
-      // Compute skips using bases for file-based mode
-      const skippedFromActual = Array.from(actualDocKeys).filter(k => !intersectionBases.has(stripPageRange(k))).length
-      const skippedFromGolden = expectedBases.size - intersectionBases.size
-      
-      // Removed verbose log
-      
-      return {
-        intersectionKeys,
-        skippedFromActual,
-        skippedFromGolden,
-        totalActual: actualDocKeys.size,
-        totalGolden: expectedDocKeys.size,
-        isFileBasedGolden,
-        intersectionBases
-      }
-    } else {
-      // RUN-BASED MATCHING: Exact key match (strict)
-      for (const actualKey of actualDocKeys) {
-        if (expectedDocKeys.has(actualKey)) {
-          intersectionKeys.add(actualKey)
-          intersectionBases.add(stripPageRange(actualKey))
-        }
-      }
-      
-      // Removed verbose log
-      
-      // Calculate skip counts (exact keys)
-      const skippedFromActual = actualDocKeys.size - intersectionKeys.size
-      const skippedFromGolden = expectedDocKeys.size - intersectionKeys.size
-      
-      return {
-        intersectionKeys,
-        skippedFromActual,
-        skippedFromGolden,
-        totalActual: actualDocKeys.size,
-        totalGolden: expectedDocKeys.size,
-        isFileBasedGolden,
-        intersectionBases
-      }
+    return {
+      intersectionKeys,
+      skippedFromActual,
+      skippedFromGolden,
+      totalActual: actualDocKeys.size,
+      totalGolden: expectedDocKeys.size,
+      skippedFromActualFiles: skippedFromActualKeys,
+      skippedFromGoldenFiles: skippedFromGoldenKeys
     }
   }, [actualSplits, expectedSplits])
 
@@ -180,14 +176,9 @@ export function useResults(
   }, [actualSplits, intersectionInfo.intersectionKeys])
 
   const filteredExpectedSplits = useMemo(() => {
-    if (intersectionInfo.isFileBasedGolden && intersectionInfo.intersectionBases) {
-      // Include expected splits whose base filename is in the intersection bases
-      const stripPageRange = (key: string): string => key.replace(/_\d+(-\d+)?$/, '')
-      return expectedSplits.filter(split => intersectionInfo.intersectionBases!.has(stripPageRange(split.documentKey)))
-    }
-    // Strict mode: exact key match
+    // EXACT KEY MATCHING ONLY - no cleaning or normalization
     return expectedSplits.filter(split => intersectionInfo.intersectionKeys.has(split.documentKey))
-  }, [expectedSplits, intersectionInfo.intersectionKeys, intersectionInfo.isFileBasedGolden, intersectionInfo.intersectionBases])
+  }, [expectedSplits, intersectionInfo.intersectionKeys])
 
   // Compare splits - prefer Web Worker to avoid main thread blocking
   const splitComparisons: SplitComparison[] = useMemo(() => {
@@ -220,7 +211,7 @@ export function useResults(
   // Calculate metrics
   const metrics: AccuracyMetrics = useMemo(() => {
     if (useWorker && workerMetrics) return workerMetrics
-    return calculateAccuracyMetrics(splitComparisons, tableMetricsGranularity)
+    return calculateAccuracyMetrics(splitComparisons)
   }, [useWorker, workerMetrics, splitComparisons, recomputeTick, tableMetricsGranularity])
 
   // Kick off/refresh worker job when inputs change
@@ -230,10 +221,10 @@ export function useResults(
     if (filteredActualSplits.length === 0 && filteredExpectedSplits.length === 0) {
       // Avoid repeatedly setting state with new [] / object instances
       const alreadyZeroed = Array.isArray(workerComparisons) && workerComparisons.length === 0 &&
-        !!workerMetrics && workerMetrics.totalSplits === 0 && workerMetrics.totalFields === 0
+        !!workerMetrics && workerMetrics.totalClasses === 0
       if (!alreadyZeroed) {
         setWorkerComparisons([])
-        setWorkerMetrics({ splitAccuracy: 0, classAccuracy: 0, fieldAccuracy: 0, totalSplits: 0, totalClasses: 0, totalFields: 0 })
+        setWorkerMetrics({ classAccuracy: 0, totalClasses: 0 })
       }
       return
     }
@@ -407,12 +398,12 @@ export function useResults(
   const fieldNames = useMemo(() => Array.from(new Set(rows.map((r) => r.fieldName))).sort(), [rows])
   const availableClasses = useMemo(() => {
     const classes = new Set<string>()
-    // Get actual class names from the filtered data (intersection only)
+    // Get class names from the filtered data (intersection only)
     for (const split of filteredActualSplits) {
-      classes.add(split.className) // Use raw className instead of normalizedClass
+      classes.add(split.className)
     }
     for (const split of filteredExpectedSplits) {
-      classes.add(split.className) // Use raw className instead of normalizedClass
+      classes.add(split.className)
     }
     return Array.from(classes).sort()
   }, [filteredActualSplits, filteredExpectedSplits])
@@ -475,7 +466,6 @@ export function useResults(
   function setGoldens(gs: GoldenField[]) {
     setData((d) => ({ ...d, goldens: gs }))
   }
-
 
   async function importDocFiles(files: FileList | null) {
     if (!files) return
@@ -557,87 +547,57 @@ export function useResults(
     }
   }
 
-  // Check if we need to fetch run results - detect config changes
+  // Check if we need to fetch run results (no caching - always fetch if config is valid)
   const shouldFetchRun = useMemo(() => (config: any) => {
     if (!config.runIds || !config.baseUrl || !config.token || config.runIds.length === 0) return false
     if (data.runFetchStatus === 'loading') return false
-    
-    // Always fetch if we don't have data yet
+    // Always fetch if we don't have data yet (no persistence across page loads)
     if (!data.runFiles || data.runFiles.length === 0) return true
-    
-    // Check if config has changed (runIds, baseUrl, or token)
-    const currentConfig = {
-      runIds: config.runIds.sort().join(','),
-      baseUrl: config.baseUrl,
-      token: config.token
-    }
-    const lastConfig = data.lastRunConfig ? {
-      runIds: data.lastRunConfig.runIds.sort().join(','),
-      baseUrl: data.lastRunConfig.baseUrl,
-      token: data.lastRunConfig.token
-    } : null
-    
-    // If config changed, we need to refetch
-    if (!lastConfig || 
-        currentConfig.runIds !== lastConfig.runIds ||
-        currentConfig.baseUrl !== lastConfig.baseUrl ||
-        currentConfig.token !== lastConfig.token) {
-      return true
-    }
-    
     return false
-  }, [data.runFetchStatus, data.runFiles, data.lastRunConfig])
+  }, [data.runFetchStatus, data.runFiles])
 
-  // Check if we need to fetch golden results - detect config changes
+  // Check if we need to fetch golden results (no caching - always fetch if config is valid)
   const shouldFetchGolden = useMemo(() => (config: any) => {
     if (!config.goldenRunIds || !config.baseUrl || !config.token || config.goldenRunIds.length === 0) return false
     if (data.goldenFetchStatus === 'loading') return false
-    
-    // Always fetch if we don't have data yet
+    // Always fetch if we don't have data yet (no persistence across page loads)
     if (!data.goldenRunFiles || data.goldenRunFiles.length === 0) return true
-    
-    // Check if config has changed (goldenRunIds, baseUrl, or token)
-    const currentConfig = {
-      goldenRunIds: config.goldenRunIds.sort().join(','),
-      baseUrl: config.baseUrl,
-      token: config.token
-    }
-    const lastConfig = data.lastGoldenConfig ? {
-      goldenRunIds: data.lastGoldenConfig.goldenRunIds.sort().join(','),
-      baseUrl: data.lastGoldenConfig.baseUrl,
-      token: data.lastGoldenConfig.token
-    } : null
-    
-    // If config changed, we need to refetch
-    if (!lastConfig || 
-        currentConfig.goldenRunIds !== lastConfig.goldenRunIds ||
-        currentConfig.baseUrl !== lastConfig.baseUrl ||
-        currentConfig.token !== lastConfig.token) {
-      return true
-    }
-    
     return false
-  }, [data.goldenFetchStatus, data.goldenRunFiles, data.lastGoldenConfig])
+  }, [data.goldenFetchStatus, data.goldenRunFiles])
 
-  function setRunFiles(files: any[], configUsed?: { runIds: string[]; baseUrl?: string; token?: string }) {
+  function setRunFiles(files: any[], _options?: any) {
     setData((d) => ({ 
       ...d, 
       runFiles: files, 
-      runFetchStatus: 'success',
-      lastRunConfig: configUsed
+      runFetchStatus: 'success'
     }))
   }
 
-  function setGoldenRunFiles(files: any[], configUsed?: { goldenRunIds: string[]; baseUrl?: string; token?: string }) {
+  function setGoldenRunFiles(files: any[], _options?: any) {
     setData((d) => ({ 
       ...d, 
       goldenRunFiles: files,
-      goldenFetchStatus: 'success',
-      lastGoldenConfig: configUsed
+      goldenFetchStatus: 'success'
     }))
   }
 
-  // Function to clear run data when config changes
+  function setRunCaseManagement(runId: string, caseInfo: any | null) {
+    setData((d) => ({
+      ...d,
+      runCaseManagement: {
+        ...(d.runCaseManagement || {}),
+        [runId]: caseInfo
+      }
+    }))
+  }
+
+  function setGoldenCaseManagement(caseInfo: any | undefined) {
+    setData((d) => ({
+      ...d,
+      goldenCaseManagement: caseInfo
+    }))
+  }
+
   function clearRunData() {
     setData((d) => ({
       ...d,
@@ -645,19 +605,17 @@ export function useResults(
       runFetchStatus: 'idle',
       runFetchError: undefined,
       runFetchProgress: undefined,
-      lastRunConfig: undefined
+      runCaseManagement: undefined
     }))
   }
 
-  // Function to clear golden data when config changes
   function clearGoldenData() {
     setData((d) => ({
       ...d,
       goldenRunFiles: undefined,
       goldenFetchStatus: 'idle',
       goldenFetchError: undefined,
-      goldenFetchProgress: undefined,
-      lastGoldenConfig: undefined
+      goldenFetchProgress: undefined
     }))
   }
 
@@ -670,6 +628,8 @@ export function useResults(
     classify, 
     actualSplits: filteredActualSplits, // Return filtered splits
     expectedSplits: filteredExpectedSplits, // Return filtered splits
+    allActualSplits: actualSplits, // Return all unfiltered splits for class coverage
+    allExpectedSplits: expectedSplits, // Return all unfiltered splits for class coverage
     splitComparisons,
     metrics,
     intersectionInfo, // Export intersection information
@@ -677,6 +637,8 @@ export function useResults(
     setRunFiles, 
     setGoldens, 
     setGoldenRunFiles,
+    setRunCaseManagement,
+    setGoldenCaseManagement,
     importDocFiles, 
     importDirectory, 
     setSelectedDoc, 

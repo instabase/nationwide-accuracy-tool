@@ -611,22 +611,6 @@ function flattenObjectToPaths(obj: unknown, prefix = '', maxDepth = 10): Record<
   return result
 }
 
-/**
- * Check if a cell value is a JSON string that contains an object with nested fields
- * Note: Kept for potential future use in nested JSON cell detection
- */
-function _isNestedJsonCell(value: unknown): boolean {
-  if (typeof value !== 'string') return false
-  const trimmed = value.trim()
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(trimmed)
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0
-  } catch {
-    return false
-  }
-}
-void _isNestedJsonCell // Suppress unused warning
 
 export function validateTable(table: TableValue, expectedColumns?: string[]): TableValidationResult {
   const issues: string[] = []
