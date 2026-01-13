@@ -47,7 +47,7 @@ self.onmessage = (ev: MessageEvent<Job>) => {
       listCompareMode || 'element'
     )
 
-    const metrics = calculateAccuracyMetrics(splitComparisons, tableMetricsGranularity || 'auto')
+    const metrics = calculateAccuracyMetrics(splitComparisons)
     const out: Result = { id, splitComparisons, metrics }
     ;(self as any).postMessage(out)
   } catch (e) {

@@ -8,7 +8,6 @@ describe('scalar comparison normalization and rules', () => {
       splitId: id,
       documentKey: `doc_${id}`,
       className: 'Other',
-      normalizedClass: 'Other',
       pageNumbers: [1],
       pageRange: '1',
       fields,

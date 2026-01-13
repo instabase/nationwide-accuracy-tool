@@ -1,4 +1,4 @@
-import type { DocumentSplit, DocumentClass, SplitComparison, FieldComparison, Confusion, TableCompareMode, RowMatchConfig, ListCompareMode } from './types'
+import type { DocumentSplit, SplitComparison, FieldComparison, Confusion, TableCompareMode, RowMatchConfig, ListCompareMode } from './types'
 import { compareTablesCell, compareTablesWhole, compareCell, compareTables } from './tableCompare'
 import { normalizeTableFormat } from './tableFormatConverter'
 import { compareMultilevelLists, isMultilevelList, flattenToPaths } from './listCompare'
@@ -27,35 +27,6 @@ function isNestedDict(value: unknown): boolean {
   return false
 }
 
-/**
- * Normalize class names from the API to our standard DocumentClass types
- */
-export function normalizeClassName(className: string): DocumentClass {
-  const normalized = className.toLowerCase().replace(/[^a-z0-9]/g, '_')
-  
-  switch (normalized) {
-    case 'wage_and_tax_statement':
-    case 'w2':
-    case 'w_2':
-      return 'Wage_And_Tax_Statement'
-    case 'paystub':
-    case 'pay_stub':
-      return 'Paystub'
-    case '1099':
-    case '1099_misc':
-    case '1099_int':
-      return '1099'
-    case 'schedule_c':
-    case 'schedulec':
-      return 'Schedule_C'
-    case 'driver_license':
-    case 'drivers_license':
-    case 'driver_licence':
-      return 'Driver_License'
-    default:
-      return 'Other'
-  }
-}
 
 /**
  * Convert page numbers array to a readable range string
@@ -151,26 +122,54 @@ export function findBestOverlap(actualSplit: DocumentSplit, candidates: Document
 }
 
 /**
- * Convert API response to DocumentSplit objects
+ * Convert API/JSON response to DocumentSplit objects
+ * 
+ * Handles two formats:
+ * 1. JSON/API: Uses original_file_name as base document key, splits based on page_numbers
+ * 2. Excel (via RunResultFile): Uses input_file_path as base document key, splits based on record_id
  */
 export function convertApiToDocumentSplits(files: any[]): DocumentSplit[] {
   const splits: DocumentSplit[] = []
   
   for (const file of files) {
-    // Use filename as the base document key - files should have distinct names
-    const inputName = typeof file.input_file_path === 'string' 
-      ? file.input_file_path.split('/').pop()
-      : undefined
-    const baseDocumentKey = inputName ?? file.original_file_name ?? 'document'
+    // Determine the base document key:
+    // - For JSON/API: Prefer original_file_name
+    // - For Excel: Use input_file_path (which is already the file_name part from file_and_record_id)
+    let baseDocumentKey: string
+    
+    if (file.original_file_name) {
+      // JSON/API format: Use original_file_name directly
+      baseDocumentKey = file.original_file_name
+    } else if (typeof file.input_file_path === 'string') {
+      // Extract just the filename from path (handles Unix and Windows paths)
+      const pathParts = file.input_file_path.split(/[/\\]/)
+      baseDocumentKey = pathParts[pathParts.length - 1] || file.input_file_path
+    } else {
+      baseDocumentKey = 'document'
+    }
     
     for (const doc of file.documents ?? []) {
       const className = doc.class_name || 'Other'
       const pageNumbers = doc.page_numbers || [1]
       const pageRange = pageNumbersToRange(pageNumbers)
       
-      // Create document key using filename + page range for uniqueness
-      const documentKey = `${baseDocumentKey}_${pageRange}`
-      const splitId = `${documentKey}_${className}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+      // Determine split identifier:
+      // - If record_id is present (from Excel file_and_record_id format), use that
+      // - Otherwise, use page range (for JSON/API format)
+      let documentKey: string
+      let splitId: string
+      
+      if (doc.record_id !== undefined && doc.record_id !== null && doc.record_id !== '') {
+        // Excel format with record_id: documentKey is just the file name
+        // splitId includes the record_id for matching
+        documentKey = baseDocumentKey
+        splitId = `${baseDocumentKey}_${doc.record_id}_${className}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+      } else {
+        // JSON/API format: use original_file_name as documentKey for exact matching
+        // splitId includes page range for tracking
+        documentKey = baseDocumentKey
+        splitId = `${baseDocumentKey}_${pageRange}_${className}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+      }
       
       const fields: Record<string, unknown> = {}
       const validations: Record<string, boolean> = {}
@@ -191,11 +190,12 @@ export function convertApiToDocumentSplits(files: any[]): DocumentSplit[] {
         splitId,
         documentKey,
         className,
-        normalizedClass: normalizeClassName(className),
         pageNumbers,
         pageRange,
         fields,
-        validations: Object.keys(validations).length > 0 ? validations : undefined
+        validations: Object.keys(validations).length > 0 ? validations : undefined,
+        // Store record_id if present for matching purposes
+        recordId: doc.record_id
       })
     }
   }
@@ -204,7 +204,50 @@ export function convertApiToDocumentSplits(files: any[]): DocumentSplit[] {
 }
 
 /**
+ * Find the best matching expected split for an actual split.
+ * Matching strategy:
+ * 1. If both have recordId, match by recordId
+ * 2. Otherwise, match by page range overlap
+ * 3. Fall back to first available if no better match found
+ */
+function findBestMatchingSplit(
+  actualSplit: DocumentSplit, 
+  candidates: DocumentSplit[], 
+  processedExpected: Set<string>
+): DocumentSplit | null {
+  const available = candidates.filter(exp => !processedExpected.has(exp.splitId))
+  if (available.length === 0) return null
+  
+  // If actual has recordId, try to find matching recordId first
+  if (actualSplit.recordId) {
+    const recordMatch = available.find(exp => exp.recordId === actualSplit.recordId)
+    if (recordMatch) return recordMatch
+  }
+  
+  // Try to find exact page range match
+  const exactMatch = available.find(exp => 
+    exactPageMatch(actualSplit.pageRange, exp.pageRange)
+  )
+  if (exactMatch) return exactMatch
+  
+  // Try to find overlapping page range
+  const overlappingCandidates = available.filter(exp => 
+    pagesOverlap(actualSplit.pageRange, exp.pageRange)
+  )
+  if (overlappingCandidates.length > 0) {
+    return findBestOverlap(actualSplit, overlappingCandidates)
+  }
+  
+  // Fall back to first available
+  return available[0]
+}
+
+/**
  * Compare document splits and generate comparison results
+ * 
+ * Matching strategy:
+ * - For Excel with file_and_record_id: Match by documentKey (file_name) and recordId
+ * - For JSON/API: Match by documentKey (original_file_name) and page range
  */
 export function compareSplits(
   actualSplits: DocumentSplit[], 
@@ -219,36 +262,23 @@ export function compareSplits(
   const comparisons: SplitComparison[] = []
   const processedExpected = new Set<string>()
   
-  // Pre-compute base filenames for all expected splits (performance optimization)
-  const getBaseFilename = (docKey: string): string => {
-    const lastUnderscore = docKey.lastIndexOf('_')
-    return lastUnderscore > 0 ? docKey.substring(0, lastUnderscore) : docKey
-  }
-  
-  const expectedBaseMap = new Map<string, DocumentSplit[]>()
+  // Pre-compute map of expected splits by documentKey (file name / original_file_name)
+  const expectedKeyMap = new Map<string, DocumentSplit[]>()
   for (const exp of expectedSplits) {
-    const base = getBaseFilename(exp.documentKey)
-    if (!expectedBaseMap.has(base)) {
-      expectedBaseMap.set(base, [])
+    const key = exp.documentKey
+    if (!expectedKeyMap.has(key)) {
+      expectedKeyMap.set(key, [])
     }
-    expectedBaseMap.get(base)!.push(exp)
+    expectedKeyMap.get(key)!.push(exp)
   }
   
   // Process actual splits
   for (const actualSplit of actualSplits) {
-    const actualBase = getBaseFilename(actualSplit.documentKey)
+    // Match by documentKey (file name)
+    const candidates = expectedKeyMap.get(actualSplit.documentKey) || []
+    const bestMatch = findBestMatchingSplit(actualSplit, candidates, processedExpected)
     
-    // Use pre-computed map for fast lookup instead of filter
-    const candidatesForBase = expectedBaseMap.get(actualBase) || []
-    const overlapping = candidatesForBase.filter(exp => {
-      // Check if expected split is from file-based golden data (JSON/Excel) - indicated by default page "1"
-      const isFileBasedGolden = exp.pageRange === '1' && exp.pageNumbers.length === 1 && exp.pageNumbers[0] === 1
-      
-      return (isFileBasedGolden || pagesOverlap(actualSplit.pageRange, exp.pageRange)) && 
-        !processedExpected.has(exp.splitId)
-    })
-    
-    if (overlapping.length === 0) {
+    if (!bestMatch) {
       // Extra split - no matching expected split
       comparisons.push({
         documentKey: actualSplit.documentKey,
@@ -262,17 +292,48 @@ export function compareSplits(
         fieldComparisons: []
       })
     } else {
-      // Find best match
-      const bestMatch = findBestOverlap(actualSplit, overlapping)
+      // Found a matching expected split
       processedExpected.add(bestMatch.splitId)
       
-      // Validate split accuracy (page range)
-      // For file-based goldens (JSON/Excel), we're more lenient with page matching
-      const isFileBasedGolden = bestMatch.pageRange === '1' && bestMatch.pageNumbers.length === 1 && bestMatch.pageNumbers[0] === 1
-      const splitCorrect = isFileBasedGolden || exactPageMatch(actualSplit.pageRange, bestMatch.pageRange)
+      // Validate split accuracy - check if recordId or page range matches
+      let splitCorrect = true
+      
+      // For Excel format with recordId, check recordId match
+      // Convert to string for comparison to handle type mismatches (e.g., "0" vs 0)
+      const actualRecordId = actualSplit.recordId !== undefined && actualSplit.recordId !== null 
+        ? String(actualSplit.recordId).trim() 
+        : ''
+      const expectedRecordId = bestMatch.recordId !== undefined && bestMatch.recordId !== null 
+        ? String(bestMatch.recordId).trim() 
+        : ''
+      
+      // Determine matching strategy:
+      // 1. If both have recordId, they must match
+      // 2. If only expected has recordId (API actual vs Excel golden), consider correct if documentKey matched
+      //    (since we already matched by documentKey to get here, the split is correct)
+      // 3. If neither has recordId, check page range
+      if (actualRecordId && expectedRecordId) {
+        // Both have recordId - must match exactly
+        splitCorrect = actualRecordId === expectedRecordId
+      } else if (!actualRecordId && expectedRecordId) {
+        // Actual from API (no recordId) vs Expected from Excel (has recordId)
+        // Since we already matched by documentKey, consider the split correct
+        // This handles the case where run results come from API and goldens from Excel
+        splitCorrect = true
+      } else if (actualRecordId && !expectedRecordId) {
+        // Actual from Excel (has recordId) vs Expected from API (no recordId)
+        // Same logic - documentKey match is sufficient
+        splitCorrect = true
+      } else {
+        // Neither has recordId - check page range for JSON/API format
+        splitCorrect = exactPageMatch(actualSplit.pageRange, bestMatch.pageRange)
+      }
       
       // Validate class (only if split correct)
-      const classCorrect = splitCorrect && (actualSplit.normalizedClass === bestMatch.normalizedClass)
+      // Use case-insensitive string matching on raw class names (Excel sheet names)
+      const actualClassName = (actualSplit.className || '').trim().toLowerCase()
+      const expectedClassName = (bestMatch.className || '').trim().toLowerCase()
+      const classCorrect = splitCorrect && (actualClassName === expectedClassName)
       
       // Field validations (only if both split + class correct)
       const fieldValidations: Record<string, boolean> = {}
@@ -812,75 +873,147 @@ export function compareSplits(
 /**
  * Calculate accuracy metrics from split comparisons
  */
-export function calculateAccuracyMetrics(comparisons: SplitComparison[], granularity: 'field' | 'auto' = 'auto') {
-  let correctSplits = 0
+export function calculateAccuracyMetrics(comparisons: SplitComparison[]) {
   let correctClasses = 0
-  let correctFields = 0
-  let totalSplits = 0
   let totalClasses = 0
-  let totalFields = 0
   
   for (const comp of comparisons) {
-    totalSplits++
-    
     if (comp.splitValidation) {
-      correctSplits++
       totalClasses++
       
       if (comp.classValidation) {
         correctClasses++
-        // Count field accuracy only for correctly split and classed documents
-        if (granularity === 'auto') {
-          // Prefer diff data to count proportionally by rows/cells
-          if (comp.fieldComparisons && comp.fieldComparisons.length > 0) {
-            for (const fc of comp.fieldComparisons) {
-              if (fc.valueType === 'table' && fc.diff && typeof fc.diff === 'object') {
-                const d: any = fc.diff
-                if (d.mode === 'cell' && typeof d.totalCells === 'number') {
-                  totalFields += d.totalCells || 0
-                  correctFields += d.matchingCells || 0
-                } else if (d.mode === 'row' && typeof d.totalRows === 'number') {
-                  totalFields += d.totalRows || 0
-                  correctFields += d.matchedRows || 0
-                } else if (d.mode === 'whole') {
-                  totalFields += 1
-                  correctFields += d.isMatch ? 1 : 0
-                } else {
-                  // Fallback to boolean validation if diff is not recognized
-                  totalFields += 1
-                  const ok = comp.fieldValidations[fc.fieldName]
-                  correctFields += ok ? 1 : 0
-                }
-              } else {
-                // Non-table fields count as single units
-                totalFields += 1
-                correctFields += fc.status === 'match' ? 1 : 0
-              }
-            }
-          } else {
-            // Fallback when fieldComparisons missing
-            const vals = Object.values(comp.fieldValidations)
-            totalFields += vals.length
-            correctFields += vals.filter(v => v).length
-          }
-        } else {
-          // Legacy/field granularity: 1 table = 1 unit
-          const vals = Object.values(comp.fieldValidations)
-          totalFields += vals.length
-          correctFields += vals.filter(v => v).length
-        }
       }
     }
   }
   
   return {
-    splitAccuracy: totalSplits > 0 ? correctSplits / totalSplits : 0,
     classAccuracy: totalClasses > 0 ? correctClasses / totalClasses : 0,
-    fieldAccuracy: totalFields > 0 ? correctFields / totalFields : 0,
-    totalSplits,
-    totalClasses,
-    totalFields
+    totalClasses
   }
+}
+
+/**
+ * Calculate per-class classification accuracy metrics
+ * Returns accuracy metrics broken down by document class
+ * 
+ * Classification accuracy measures: Of all documents that SHOULD be classified as class X,
+ * how many were actually correctly classified as class X?
+ * 
+ * - total: Count of expected splits for each class (ground truth)
+ * - correct: Count of correctly classified documents (matched with correct class)
+ * - accuracy: correct / total
+ * 
+ * Groups by raw className (not normalized) to show all distinct classes
+ */
+export function calculatePerClassAccuracy(
+  comparisons: SplitComparison[],
+  actualSplits?: DocumentSplit[],
+  expectedSplits?: DocumentSplit[]
+): Array<{
+  className: string
+  total: number
+  correct: number
+  accuracy: number
+}> {
+  const classMetrics = new Map<string, {
+    className: string
+    total: number
+    correct: number
+  }>()
+
+  // Helper to create a normalized key from className (for grouping, but keep original for display)
+  const getClassKey = (className: string): string => {
+    return className.trim().toLowerCase()
+  }
+  
+  // Helper to get or create a class metric entry
+  const getOrCreateMetric = (className: string) => {
+    const key = getClassKey(className)
+    if (!classMetrics.has(key)) {
+      classMetrics.set(key, {
+        className: className.trim(),
+        total: 0,
+        correct: 0
+      })
+    }
+    return classMetrics.get(key)!
+  }
+
+  // Step 1: Count TOTAL from expected splits (ground truth)
+  // This is the denominator: how many documents SHOULD be in each class
+  if (expectedSplits && expectedSplits.length > 0) {
+    for (const split of expectedSplits) {
+      const metrics = getOrCreateMetric(split.className)
+      metrics.total++
+      
+      // Prefer proper capitalization for display name
+      const key = getClassKey(split.className)
+      const existing = classMetrics.get(key)!
+      if (split.className.trim() !== existing.className && 
+          /[A-Z]/.test(split.className.trim()) && 
+          !/[A-Z]/.test(existing.className)) {
+        existing.className = split.className.trim()
+      }
+    }
+  }
+  
+  // Also collect classes from actual splits (for cases where actual has classes not in expected)
+  if (actualSplits && actualSplits.length > 0) {
+    for (const split of actualSplits) {
+      const key = getClassKey(split.className)
+      if (!classMetrics.has(key)) {
+        // Only add if not already present from expected
+        classMetrics.set(key, {
+          className: split.className.trim(),
+          total: 0, // 0 expected documents for this class
+          correct: 0
+        })
+      } else {
+        // Prefer proper capitalization for display name
+        const existing = classMetrics.get(key)!
+        if (split.className.trim() !== existing.className && 
+            /[A-Z]/.test(split.className.trim()) && 
+            !/[A-Z]/.test(existing.className)) {
+          existing.className = split.className.trim()
+        }
+      }
+    }
+  }
+
+  // Step 2: Count CORRECT from comparisons where:
+  // - Document was matched (splitValidation = true)
+  // - Class was correctly predicted (classValidation = true)
+  // 
+  // We count based on the EXPECTED class (what class the document should be)
+  for (const comp of comparisons) {
+    // Only count comparisons that have an expected split (ground truth)
+    if (!comp.expectedSplit) continue
+    
+    const expectedClassName = comp.expectedSplit.className
+    const key = getClassKey(expectedClassName)
+    
+    // Get metrics for the expected class
+    const metrics = classMetrics.get(key)
+    if (!metrics) continue
+    
+    // A document is correctly classified if:
+    // 1. The split was successfully matched (splitValidation = true)
+    // 2. The class was correctly predicted (classValidation = true)
+    if (comp.splitValidation && comp.classValidation) {
+      metrics.correct++
+    }
+  }
+
+  // Return all classes, even if they have 0 splits
+  const result = Array.from(classMetrics.values())
+    .map(m => ({
+      ...m,
+      accuracy: m.total > 0 ? m.correct / m.total : 0
+    }))
+    .sort((a, b) => a.className.localeCompare(b.className))
+  
+  return result
 }
 
 // Helpers

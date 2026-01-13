@@ -28,22 +28,21 @@ export type AppConfig = {
 
 export type ValueType = 'string' | 'number' | 'list' | 'json' | 'table'
 
-export type DocumentClass = 'W2' | 'Paystub' | '1099' | 'Schedule_C' | 'Driver_License' | 'Wage_And_Tax_Statement' | 'Other'
-
 export type DocumentSplit = {
   splitId: string
   documentKey: string
-  className: string // Raw class name from API
-  normalizedClass: DocumentClass // Normalized class
+  className: string // Class name from API
   pageNumbers: number[]
   pageRange: string // "1-2", "3-5"
   fields: Record<string, unknown>
   validations?: Record<string, boolean>
+  recordId?: string // For Excel files with file_and_record_id format: the record_id portion
 }
 
 export type GoldenField = {
   documentKey: string
   splitId?: string // Optional split association
+  className?: string // Class name from Excel sheet name
   fieldName: string
   valueType: ValueType
   expected: unknown
@@ -98,12 +97,8 @@ export type SplitComparison = {
 export type Confusion = 'TP' | 'TN' | 'FP' | 'FN'
 
 export type AccuracyMetrics = {
-  splitAccuracy: number
   classAccuracy: number
-  fieldAccuracy: number
-  totalSplits: number
   totalClasses: number
-  totalFields: number
 }
 
 // Table comparison types

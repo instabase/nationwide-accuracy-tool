@@ -269,7 +269,8 @@ describe('tableCompare edge cases', () => {
         ['val1', 'val2']
       ] as unknown as TableValue
       
-      const result = compareTablesCell(actual, expected, undefined, {
+      // Cast as any since array-of-arrays format is converted internally by normalizeTableFormat
+      const result = compareTablesCell(actual as any, expected as any, undefined, {
         fieldName: 'Table'
       })
       
@@ -352,7 +353,8 @@ describe('tableCompare edge cases', () => {
         ['val1', 'val2']
       ] as unknown as TableValue
       
-      const result = compareTablesWhole(actual, expected)
+      // Cast as any since array-of-arrays format is converted internally by normalizeTableFormat
+      const result = compareTablesWhole(actual as any, expected as any)
       expect(result.isMatch).toBe(true)
       expect(result.accuracy).toBe(1)
     })

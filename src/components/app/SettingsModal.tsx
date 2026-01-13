@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useConfig } from '@/store/config'
 import { fetchAllRunResults } from '@/lib/api'
 import { useResultsContext } from '@/store/resultsContext'
+import { storage } from '@/lib/storage'
 
 type Props = {
   open: boolean
@@ -13,6 +14,7 @@ export function SettingsModal({ open, onClose }: Props) {
   const { 
     setRunFiles, 
     setGoldenRunFiles, 
+    setRunCaseManagement,
     setRunFetching, 
     setRunFetchError, 
     setRunFetchSuccess,
@@ -229,6 +231,86 @@ export function SettingsModal({ open, onClose }: Props) {
               </label>
             </div>
           </div>
+
+          {/* Clear Settings Section */}
+          <div className="space-y-4 border-t border-white/10 pt-4">
+            <h3 className="text-md font-medium text-neutral-200">Reset Settings</h3>
+            <p className="text-sm text-neutral-400">
+              Clear all settings including configuration, field preferences, and fetched run results. This will require you to reconfigure settings and re-fetch data.
+            </p>
+            <button
+              onClick={async () => {
+                if (confirm('Are you sure you want to clear all settings? This will remove all stored configuration, preferences, and data. You will need to reconfigure the tool.')) {
+                  try {
+                    // Clear localStorage
+                    localStorage.removeItem('accuracy_tool_config_v1')
+                    localStorage.removeItem('accuracy_tool_field_config')
+                    localStorage.removeItem('accuracy_tool_columns_as_fields')
+                    localStorage.removeItem('accuracy_tool_avg_by_field')
+                    
+                    // Clear IndexedDB
+                    await storage.clearAll()
+                    
+                    // Clear in-memory data
+                    clearRunData()
+                    clearGoldenData()
+                    
+                    // Reset config to defaults (matching defaultConfig from config.ts)
+                    setConfig({
+                      runIds: [],
+                      goldenRunIds: [],
+                      useGoldenRuns: false,
+                      documentsFolder: '',
+                      goldensPath: '',
+                      baseUrl: '',
+                      token: '',
+                      ibContext: undefined,
+                      includeConfidence: true,
+                      includeValidation: true,
+                      includeSourceInfo: false,
+                      runtimeConfigJson: '',
+                      ignoredDocuments: [],
+                      tableCompareMode: 'cell',
+                      tableCompareConfig: {
+                        strategy: 'auto',
+                        similarityThreshold: 0.8
+                      },
+                      tableMetricsGranularity: 'field',
+                      stringCompare: {
+                        mode: 'exact',
+                        threshold: 0.9,
+                        caseInsensitive: false,
+                        trim: true,
+                        normalizeWhitespace: true,
+                        containsDirection: 'either',
+                        ignoreChars: ''
+                      },
+                      fieldRules: []
+                    })
+                    
+                    // Reset form state
+                    setRunIds([])
+                    setGoldenRunIds([])
+                    setUseGoldenRuns(false)
+                    setBaseUrl('')
+                    setToken('')
+                    setIbContext('')
+                    setIncludeConfidence(true)
+                    setIncludeValidation(true)
+                    setIncludeSourceInfo(false)
+                    
+                    alert('Settings cleared successfully. Please refresh the page to see the changes.')
+                  } catch (error) {
+                    console.error('Failed to clear settings:', error)
+                    alert('Failed to clear settings. Please try again.')
+                  }
+                }
+              }}
+              className="w-full rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500"
+            >
+              Clear All Settings
+            </button>
+          </div>
         </div>
 
         <div className="mt-6 flex items-center justify-end gap-3">
@@ -302,6 +384,13 @@ export function SettingsModal({ open, onClose }: Props) {
                       })
                       allFiles.push(...(res.files || []))
                       
+                      // Store case management data if present
+                      if (res.caseInfo) {
+                        setRunCaseManagement(runId, res.caseInfo)
+                      } else {
+                        setRunCaseManagement(runId, null)
+                      }
+                      
                       // Add small delay to avoid rate limits
                       if (i < newConfig.runIds.length - 1) {
                         await new Promise(resolve => setTimeout(resolve, 1000))
@@ -337,6 +426,13 @@ export function SettingsModal({ open, onClose }: Props) {
                         includeSourceInfo
                       })
                       allGoldenFiles.push(...(res.files || []))
+                      
+                      // Store case management data for golden runs if present
+                      if (res.caseInfo) {
+                        setRunCaseManagement(goldenRunId, res.caseInfo)
+                      } else {
+                        setRunCaseManagement(goldenRunId, null)
+                      }
                       
                       // Add small delay to avoid rate limits
                       if (i < newConfig.goldenRunIds.length - 1) {
