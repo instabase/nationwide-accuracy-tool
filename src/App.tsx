@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import './App.css'
 import { SettingsModal } from '@/components/app/SettingsModal'
 import { FieldConfigModal, type FieldConfig } from '@/components/app/FieldConfigModal'
@@ -21,6 +21,11 @@ export default function App() {
   // Removed highlight-only toggle (no longer used)
   const [searchDoc, setSearchDoc] = useState('')
   const [searchField, setSearchField] = useState('')
+  // Store calculated metrics from UI for export
+  const [calculatedMetrics, setCalculatedMetrics] = useState<{
+    perField: Array<{ name: string; total: number; tp: number; fp: number; fn: number; tn: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number }>
+    totals: { tp: number; fp: number; fn: number; tn: number; total: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number; documentBypassRate: number; docBypassCount: number; docTotal: number }
+  } | null>(null)
   
   
   // Field configuration state with persistence
@@ -444,7 +449,7 @@ export default function App() {
               multiple
               accept="image/*,application/pdf"
               onChange={(e) => importDocFiles(e.target.files)}
-              {...({ webkitdirectory: true, directory: true } as any)}
+              {...({ webkitdirectory: "true", directory: "true" } as any)}
             />
             {/* File picker input */}
             <input
@@ -618,7 +623,12 @@ export default function App() {
                 // Read current settings from localStorage
                 const columnsAsFields = localStorage.getItem('accuracy_tool_columns_as_fields') === '1'
                 const avgByField = localStorage.getItem('accuracy_tool_avg_by_field') === '1'
-                exportMetricsToExcel(metricsRows, actualSplits, classify, columnsAsFields, avgByField)
+                // Use pre-calculated metrics from UI if available, otherwise fall back to recalculation
+                if (calculatedMetrics) {
+                  exportMetricsToExcel(metricsRows, actualSplits, classify, columnsAsFields, avgByField, calculatedMetrics)
+                } else {
+                  exportMetricsToExcel(metricsRows, actualSplits, classify, columnsAsFields, avgByField)
+                }
               }}
               title="Export metrics to Excel"
               className="flex items-center gap-2 rounded-md border border-white/10 bg-green-600 px-3 py-2 text-sm text-white hover:bg-green-500"
@@ -656,6 +666,9 @@ export default function App() {
         scope={metricsScope}
         onScopeChange={setMetricsScope}
         selectedDocKey={data.selectedDoc || 'ALL'}
+        onMetricsCalculated={useCallback((perField: Array<{ name: string; total: number; tp: number; fp: number; fn: number; tn: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number }>, totals: { tp: number; fp: number; fn: number; tn: number; total: number; rawAccuracy: number; validatedAccuracy: number; automationRate: number; recallRate: number; recallTotal: number; recallCorrect: number; documentBypassRate: number; docBypassCount: number; docTotal: number }) => {
+          setCalculatedMetrics({ perField, totals })
+        }, [])}
       />
       {availableClasses.length > 0 && (
         <div className="border-b border-white/10 bg-neutral-950/50">
